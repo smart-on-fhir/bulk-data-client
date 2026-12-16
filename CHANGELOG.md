@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [1.4.0] - 2026-12-16
 
 ### Added
 - New `statusRetry` option (`limit`, `statusCodes`, `maxDelay`). Status requests that fail with `401`, `408`, `429`, `500`, `502`, `503` or `504`, or with a network error, are now retried instead of ending the export, which could happen hours into a long export. The client waits as long as the `Retry-After` header says, or 1s, 2s, 4s... (at most `maxDelay`, 5 minutes by default), and gives up after `limit` (300 by default, about a day) consecutive failures. After a `401` it gets a new access token first. Each retry is printed and logged as a `status_error` entry with extra `attempt`, `limit` and `delay` properties (not as a new event, which log readers like bulk-fhir-log-summary would not understand). The `status_error` that ends the export has them too, with the number of retries made as `attempt` and `null` as `delay`. Before, got retried `429` and `5xx` status responses (but not `401`) twice within a few seconds, and network errors twice; that is now part of `statusRetry`

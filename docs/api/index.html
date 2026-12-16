@@ -248,6 +248,15 @@ If you see that error, upgrade Node (with <code>nvm</code>: <code>nvm install</c
 <li>For more details on options, see <a href="https://github.com/sindresorhus/got/blob/main/documentation/7-retry.md">https://github.com/sindresorhus/got/blob/main/documentation/7-retry.md</a>.</li>
 </ul>
 </li>
+<li>
+<p><em>object</em> <strong><code>statusRetry</code></strong> - Retries for status requests that fail in a way that may be temporary, instead of ending the export. Each retry is printed and logged as a <code>status_error</code> entry with extra <code>attempt</code>, <code>limit</code> and <code>delay</code> properties. The <code>status_error</code> that ends the export has them too: <code>attempt</code> is then the number of retries made, and <code>delay</code> is <code>null</code>.</p>
+<ul>
+<li><em>number</em> <strong><code>limit</code></strong> - How many consecutive failed attempts to retry. The count is reset after every successful status response. Defaults to <code>300</code>. Set it to <code>0</code> to disable retries.</li>
+<li><em>number[]</em> <strong><code>statusCodes</code></strong> - The response status codes to retry on. Network errors are always retried. Defaults to <code>[401, 408, 429, 500, 502, 503, 504]</code>. After a <code>401</code>, the client gets a new access token before retrying.</li>
+<li><em>number</em> <strong><code>maxDelay</code></strong> - The longest wait before a retry, in milliseconds. The client waits as long as the <code>Retry-After</code> response header says, or 1s, 2s, 4s... if there is none. Defaults to <code>300000</code> (5 minutes).</li>
+<li>With the defaults, the client gives up after about a day of consecutive failures. Exports from EHRs can take days, and starting over is expensive, so the defaults lean towards waiting. Every extra attempt adds up to <code>maxDelay</code>, so for example <code>limit: 600</code> covers about two days.</li>
+</ul>
+</li>
 </ul>
 <h3 id="environment-variables" class="tsd-anchor-link">Environment Variables<a href="#environment-variables" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="assets/icons.svg#icon-anchor"></use></svg></a></h3>
 <p>There are two environment that can be passed to the client to modify it's behavior.</p>
