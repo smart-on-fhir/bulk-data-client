@@ -32,6 +32,10 @@ export default function TextReporter(client: BulkDataClient)
         }
     }
 
+    function onExportRetry(details: { message: string, delay: number, attempt: number, limit: number }) {
+        console.log(`${details.message}. Retrying in ${formatDuration(details.delay)} (attempt ${details.attempt} of ${details.limit})`)
+    }
+
     function onExportPage(page: Types.ExportManifest, url: string) {
         console.log(`Received manifest page from ${url}`)
     }
@@ -89,6 +93,7 @@ export default function TextReporter(client: BulkDataClient)
     client.on("kickOffEnd"          , onKickOffEnd      )
     client.on("exportStart"         , onExportStart     )
     client.on("exportProgress"      , onExportProgress  )
+    client.on("exportRetry"         , onExportRetry     )
     client.on("exportPage"          , onExportPage      )
     // client.on("exportComplete"      , onExportComplete  )
     client.on("downloadStart"       , onDownloadStart   )
@@ -103,6 +108,7 @@ export default function TextReporter(client: BulkDataClient)
             client.off("kickOffEnd"          , onKickOffEnd      )
             client.off("exportStart"         , onExportStart     )
             client.off("exportProgress"      , onExportProgress  )
+            client.off("exportRetry"         , onExportRetry     )
             client.off("exportPage"          , onExportPage      )
             // client.off("exportComplete"      , onExportComplete  )
             client.off("downloadStart"       , onDownloadStart   )

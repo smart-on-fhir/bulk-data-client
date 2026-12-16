@@ -349,4 +349,22 @@
     fileDownloadRetry: {
         limit: 5,
     },
+
+    /**
+     * Retries for status requests that fail in a way that may be temporary,
+     * instead of ending the export. `limit` is the number of consecutive
+     * failed attempts to retry (the count is reset after a successful status
+     * response). The client waits as long as the `Retry-After` header says,
+     * or 1s, 2s, 4s... if there is none, but never longer than `maxDelay`
+     * milliseconds. A 401 response also makes the client get a new access
+     * token before retrying. Network errors are retried too. With the
+     * defaults, the client gives up after about a day of failures. Every
+     * extra attempt adds up to `maxDelay`, so e.g. `limit: 600` is about two
+     * days. Set `limit` to `0` to disable.
+     */
+    statusRetry: {
+        limit: 300,
+        statusCodes: [401, 408, 429, 500, 502, 503, 504],
+        maxDelay: 5 * 60 * 1000
+    },
 }

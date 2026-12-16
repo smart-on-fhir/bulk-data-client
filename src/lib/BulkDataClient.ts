@@ -9,7 +9,7 @@ import { Upload }                       from "@aws-sdk/lib-storage"
 import { basename, join }               from "path"
 import FS, { mkdirSync }                from "fs"
 import { expect }                       from "@hapi/code"
-import { OptionsOfUnknownResponseBody, Response } from "got/dist/source"
+import { HTTPError, OptionsOfUnknownResponseBody, RequestError, Response } from "got/dist/source"
 import { PassThrough, Readable, Writable } from "stream"
 import { pipeline }                     from "stream/promises"
 import request                          from "./request"
@@ -28,7 +28,8 @@ import {
     getAccessTokenExpiration,
     getCapabilityStatement,
     normalizeDestination,
-    wait
+    wait,
+    parseRetryAfter
 } from "./utils"
 
 
@@ -76,11 +77,34 @@ export interface BulkDataClientEvents {
      */
     "exportProgress": (this: BulkDataClient, status: Types.ExportStatus) => void;
 
+    /**
+     * Emitted when a status request fails in a way that may be temporary
+     * (see the `statusRetry` option), before waiting to retry it
+     * @event
+     */
+    "exportRetry": (this: BulkDataClient, details: {
+        attempt          : number
+        limit            : number
+        delay            : number
+        code             : number | null
+        message          : string
+        body             : string | fhir4.OperationOutcome | null
+        responseHeaders ?: Types.ResponseHeaders
+    }) => void;
+
     "exportError": (this: BulkDataClient, details: {
         body             : string | fhir4.OperationOutcome | null
         code             : number | null
         message         ?: string
         responseHeaders ?: Types.ResponseHeaders 
+        /**
+         * For errors that end status checking: how many times the request
+         * had been retried, and the `statusRetry.limit`. `delay` is null,
+         * as there is no next attempt. See the "exportRetry" event.
+         */
+        attempt         ?: number
+        limit           ?: number
+        delay           ?: null
     }) => void;
     
     /**
@@ -475,6 +499,10 @@ class BulkDataClient extends EventEmitter
         onPage?: (response: Response<Types.ExportManifest>) => void
     }): Promise<void>
     {
+        // kickOff() sets this too, but it is skipped when resuming an export
+        // (e.g. with --status), and cancelExport() needs it
+        this._statusEndpoint = statusEndpoint
+
         const status = {
             startedAt       : Date.now(),
             completedAt     : -1,
@@ -491,17 +519,81 @@ class BulkDataClient extends EventEmitter
         
         const pages = new Set()
 
+        const {
+            limit       = 300,
+            statusCodes = [401, 408, 429, 500, 502, 503, 504],
+            maxDelay    = 5 * 60 * 1000
+        } = this.options.statusRetry || {}
+
+        // Consecutive failed status requests. Reset after every good response.
+        let failedAttempts = 0
+
+        /**
+         * Waits before retrying a failed status request. Uses the Retry-After
+         * header if there is one, and otherwise an exponential backoff (1s,
+         * 2s, 4s...), but never waits longer than `maxDelay`. Resolves with
+         * false if the retry limit was reached.
+         */
+        const waitToRetry = async (details: {
+            code            : number | null
+            message         : string
+            body           ?: any
+            responseHeaders?: Types.ResponseHeaders
+            retryAfter     ?: string
+        }) => {
+            if (failedAttempts >= limit) {
+                return false
+            }
+            failedAttempts++
+            const retryAfter = parseRetryAfter(details.retryAfter)
+            const delay = Math.max(Math.min(retryAfter ?? 1000 * 2 ** (failedAttempts - 1), maxDelay), 0)
+            this.emit("exportRetry", {
+                attempt        : failedAttempts,
+                limit,
+                delay,
+                code           : details.code,
+                message        : details.message,
+                body           : details.body ?? null,
+                responseHeaders: details.responseHeaders
+            })
+            await wait(delay, this.abortController.signal)
+            return true
+        }
+
         // @ts-ignore
         const checkStatus: (url: string) => Promise<Types.ExportManifest> = async (url: string) => {
             
-            const res = await this.request<Types.ExportManifest | OperationOutcome>({
-                url,
-                throwHttpErrors: false,
-                responseType: "json",
-                headers: {
-                    accept: "application/json"
+            let res: Response<Types.ExportManifest | OperationOutcome>
+            try {
+                res = await this.request<Types.ExportManifest | OperationOutcome>({
+                    url,
+                    throwHttpErrors: false,
+                    // Failed status requests are retried below, as configured
+                    // by the statusRetry option. Without this, got would also
+                    // retry some of them (e.g. 503) on its own.
+                    retry: { limit: 0 },
+                    responseType: "json",
+                    headers: {
+                        accept: "application/json"
+                    }
+                }, "status request")
+            } catch (ex) {
+                // Network errors, and errors from the token endpoint while
+                // getting a new access token. Not programming errors, and not
+                // requests canceled by abort().
+                const retryable = !this.abortController.signal.aborted &&
+                    ex instanceof RequestError && (
+                        !(ex instanceof HTTPError) ||
+                        statusCodes.includes(ex.response.statusCode)
+                    )
+                if (retryable && await waitToRetry({
+                    code   : ex instanceof HTTPError ? ex.response.statusCode : null,
+                    message: `Status request failed: ${(ex as Error).message}`
+                })) {
+                    return checkStatus(url)
                 }
-            }, "status request")
+                throw ex
+            }
 
             const now = Date.now();
             const elapsedTime = now - status.startedAt
@@ -509,6 +601,10 @@ class BulkDataClient extends EventEmitter
             status.elapsedTime = elapsedTime
 
             const { statusCode, statusMessage, headers, body } = res
+
+            if (statusCode === 200 || statusCode === 202) {
+                failedAttempts = 0
+            }
             const isManifest     = body && typeof body === "object" && !("resourceType" in body);
             const manifest       = isManifest ? body as Types.ExportManifest : null
             const nextUrl        = manifest && Array.isArray(manifest.link) ? manifest.link!.find(l => l.relation === "next")?.url || "" : "";
@@ -569,15 +665,7 @@ class BulkDataClient extends EventEmitter
                 const progressPct = parseInt(progress, 10);
                 
 
-                let retryAfterMSec = this.options.retryAfterMSec;
-                if (retryAfter) {
-                    if (retryAfter.match(/\d+/)) {
-                        retryAfterMSec = parseInt(retryAfter, 10) * 1000
-                    } else {
-                        let d = new Date(retryAfter);
-                        retryAfterMSec = Math.ceil(d.getTime() - now)
-                    }
-                }
+                const retryAfterMSec = parseRetryAfter(retryAfter, now) ?? this.options.retryAfterMSec;
 
                 const poolDelay = Math.min(Math.max(retryAfterMSec, 100), 1000*60)
 
@@ -602,14 +690,39 @@ class BulkDataClient extends EventEmitter
             }
 
             // -----------------------------------------------------------------
-            // ERROR
+            // Possibly temporary error. Wait and try again.
             // -----------------------------------------------------------------
             const msg = `Unexpected status response ${statusCode} ${statusMessage}`
+            if (statusCodes.includes(statusCode)) {
+                // The server rejected our access token, though it has not
+                // expired yet (e.g. revoked early, or clocks out of sync).
+                // Get a new one for the next attempt.
+                if (statusCode === 401) {
+                    this.accessToken = ""
+                    this.accessTokenExpiresAt = 0
+                }
+                if (await waitToRetry({
+                    code           : statusCode,
+                    message        : msg,
+                    body           : body as any,
+                    responseHeaders: this.formatResponseHeaders(headers),
+                    retryAfter     : String(headers["retry-after"] || "").trim()
+                })) {
+                    return checkStatus(url)
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // ERROR
+            // -----------------------------------------------------------------
             this.emit("exportError", {
                 body            : body as any || null,
                 code            : statusCode || null,
                 message         : msg,
                 responseHeaders : this.formatResponseHeaders(headers),
+                attempt         : failedAttempts,
+                limit,
+                delay           : null
             });
             const error = new Error(msg);
             (error as any).body = body as any || null

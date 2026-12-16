@@ -167,6 +167,11 @@ The Bulk Data Client uses `js` configuration files, but you can think of them as
 - *object* **`fileDownloadRetry`** - A subset of got retry configuration object, determining retry behavior when downloading files. 
   - For most scenarios, an object with only a `limit`: `number` property will be sufficient. This determines how many times a file download will be retried before failing. Each subsequent attempt will delay using an exponential backoff.
   - For more details on options, see [https://github.com/sindresorhus/got/blob/main/documentation/7-retry.md](https://github.com/sindresorhus/got/blob/main/documentation/7-retry.md).
+- *object* **`statusRetry`** - Retries for status requests that fail in a way that may be temporary, instead of ending the export. Each retry is printed and logged as a `status_error` entry with extra `attempt`, `limit` and `delay` properties. The `status_error` that ends the export has them too: `attempt` is then the number of retries made, and `delay` is `null`.
+  - *number* **`limit`** - How many consecutive failed attempts to retry. The count is reset after every successful status response. Defaults to `300`. Set it to `0` to disable retries.
+  - *number[]* **`statusCodes`** - The response status codes to retry on. Network errors are always retried. Defaults to `[401, 408, 429, 500, 502, 503, 504]`. After a `401`, the client gets a new access token before retrying.
+  - *number* **`maxDelay`** - The longest wait before a retry, in milliseconds. The client waits as long as the `Retry-After` response header says, or 1s, 2s, 4s... if there is none. Defaults to `300000` (5 minutes).
+  - With the defaults, the client gives up after about a day of consecutive failures. Exports from EHRs can take days, and starting over is expensive, so the defaults lean towards waiting. Every extra attempt adds up to `maxDelay`, so for example `limit: 600` covers about two days.
 
 ### Environment Variables
 There are two environment that can be passed to the client to modify it's behavior.

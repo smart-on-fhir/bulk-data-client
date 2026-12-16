@@ -21,6 +21,7 @@ exports.exit = exit;
 exports.createDecompressor = createDecompressor;
 exports.filterResponseHeaders = filterResponseHeaders;
 exports.normalizeDestination = normalizeDestination;
+exports.parseRetryAfter = parseRetryAfter;
 require("colors");
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const url_1 = require("url");
@@ -126,6 +127,9 @@ async function detectTokenUrl(baseUrl) {
  */
 function wait(ms, signal) {
     return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            return reject("Waiting aborted");
+        }
         const timer = setTimeout(() => {
             if (signal) {
                 signal.removeEventListener("abort", abort);
@@ -447,4 +451,20 @@ function normalizeDestination(originalDestination) {
     assert(fs_1.default.existsSync(path), `Destination "${path}" does not exist`);
     assert(fs_1.default.statSync(path).isDirectory(), `Destination "${path}" is not a directory`);
     return path;
+}
+/**
+ * Parses a Retry-After header value (seconds, or an HTTP date) into
+ * milliseconds from `now`. Returns null if the value is empty or invalid.
+ */
+function parseRetryAfter(value, now = Date.now()) {
+    if (!value) {
+        return null;
+    }
+    if (/^\d+$/.test(value)) {
+        return parseInt(value, 10) * 1000;
+    }
+    // HTTP dates (e.g. "Wed, 21 Oct 2026 07:28:00 GMT") have a day name.
+    // Without that check, Date would also accept values like "-5" (a year).
+    const time = /[a-z]/i.test(value) ? new Date(value).getTime() : NaN;
+    return isNaN(time) ? null : Math.ceil(time - now);
 }

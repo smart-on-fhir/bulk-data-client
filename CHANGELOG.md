@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.4.0] - 2026-12-16
+
+### Added
+- New `statusRetry` option (`limit`, `statusCodes`, `maxDelay`). Status requests that fail with `401`, `408`, `429`, `500`, `502`, `503` or `504`, or with a network error, are now retried instead of ending the export, which could happen hours into a long export. The client waits as long as the `Retry-After` header says, or 1s, 2s, 4s... (at most `maxDelay`, 5 minutes by default), and gives up after `limit` (300 by default, about a day) consecutive failures. After a `401` it gets a new access token first. Each retry is printed and logged as a `status_error` entry with extra `attempt`, `limit` and `delay` properties (not as a new event, which log readers like bulk-fhir-log-summary would not understand). The `status_error` that ends the export has them too, with the number of retries made as `attempt` and `null` as `delay`. Before, got retried `429` and `5xx` status responses (but not `401`) twice within a few seconds, and network errors twice; that is now part of `statusRetry`
+- The `kickoff` log entry has a new `statusEndpoint` property (`null` if the kick-off failed)
+
+### Changed
+- An export resumed with `--status` is now logged with the `exportId` of the run that started it, found by its `kickoff` entry in the log (also in rotated log files, and by the `content-location` response header for logs from older versions). Before, each run got a new `exportId`, and since resumed runs log no `kickoff`, log readers like bulk-fhir-log-summary could not tell which export they belonged to. If the `kickoff` is not found, the run is logged under a new `exportId` as before, and the CLI says so
+
+### Fixed
+- Answering "yes" to "Do you want to signal the server that this export can be removed?" failed with ``Missing `url` property`` for exports resumed with `--status`, because the status endpoint was only recorded during kick-off. `client.statusEndpoint` is now also set when resuming. If asking the server to remove the export fails for another reason, the CLI now prints a warning instead of ending the (already completed) export with an error
+- A `Retry-After` header with an HTTP date (instead of seconds) made the client check the status again after about 1ms instead of waiting until that date
+- `SIGHUP` and `SIGTERM` ended the CLI silently, with nothing in the console or the log. This hit long exports started in the background (Node undoes `nohup`) when the SSH session dropped or the OS ended the login session on logout. The CLI now prints and logs a `client_error` naming the signal and the `--status` URL to resume the export with, flushes the log, and exits with code `129` (`SIGHUP`) or `143` (`SIGTERM`)
+- Canceling an export with Ctrl+C (`SIGINT`) logged nothing and exited with code `0`. It is now handled like `SIGHUP`/`SIGTERM`: a `client_error` with the `--status` URL to resume with, and exit code `130`. Pressing Ctrl+C a second time exits at once, without waiting for the log to be flushed
+
 ## [1.3.2] - 2026-10-23
 
 ### Fixed

@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 require("colors");
 const commander_1 = require("commander");
 const path_1 = require("path");
+const os_1 = require("os");
 const node_jose_1 = __importDefault(require("node-jose"));
 const prompt_sync_1 = __importDefault(require("prompt-sync"));
 const utils_1 = require("./lib/utils");
@@ -89,7 +90,7 @@ APP.action(async (args) => {
     };
     const client = new BulkDataClient_1.default(options);
     const reporter = reporters[options.reporter](client);
-    const logger = options.log.enabled ? (0, loggers_1.createLogger)(options.destination, options.log) : null;
+    const logger = options.log.enabled ? (0, loggers_1.createLogger)(options.destination, options.log, options.status) : null;
     if (logger) {
         const startTime = Date.now();
         let totalOutputFileCount = 0;
@@ -102,6 +103,8 @@ APP.action(async (args) => {
                 eventId: "kickoff",
                 eventDetail: {
                     exportUrl: response.requestUrl,
+                    // Used to find this export's exportId when resuming it
+                    statusEndpoint: response.statusCode < 400 && response.headers?.["content-location"] || null,
                     errorCode: response.statusCode >= 400 ? response.statusCode : null,
                     errorBody: response.statusCode >= 400 ? response.body : null,
                     softwareName: capabilityStatement.software?.name || null,
@@ -129,6 +132,16 @@ APP.action(async (args) => {
                 }
             });
         }
+        // status_error (retried) ----------------------------------------------
+        // Logged as status_error (a status response other than 200 or 202, or
+        // a failed request) with extra attempt, limit and delay properties,
+        // rather than as a new event, which log readers may not understand
+        client.on("exportRetry", ({ code, message, body, responseHeaders, attempt, limit, delay }) => {
+            logger.log("warn", {
+                eventId: "status_error",
+                eventDetail: { body, code, message, responseHeaders, attempt, limit, delay }
+            });
+        });
         // status_error --------------------------------------------------------
         client.on("exportError", eventDetail => {
             logger.log("error", {
@@ -204,27 +217,24 @@ APP.action(async (args) => {
             logger.log("info", { eventId: "export_complete", eventDetail });
         });
     }
-    process.on("SIGINT", () => {
-        console.log("\nExport canceled.".magenta.bold);
-        reporter.detach();
-        client.abort();
-        process.exit(0);
-    });
     // Logs a client_error entry and only exits once everything logged so far
     // has been flushed to the log file. Calling process.exit() while winston
     // is still writing loses log entries.
+    // If `exitCode` is given, exits with it without going through exit(),
+    // which may prompt the user and would always exit with code 1.
     let failing = false;
-    const fail = (error) => {
+    const fail = (error, exitCode) => {
         if (failing) {
             return;
         }
         failing = true;
         // In case anything else goes wrong before exit() is reached
-        process.exitCode = 1;
+        process.exitCode = exitCode ?? 1;
+        const done = () => exitCode === undefined ? (0, utils_1.exit)(error) : process.exit(exitCode);
         if (!logger) {
-            return (0, utils_1.exit)(error);
+            return done();
         }
-        logger.once("finish", () => (0, utils_1.exit)(error));
+        logger.once("finish", done);
         logger.error("info", {
             eventId: "client_error",
             eventDetail: {
@@ -233,17 +243,55 @@ APP.action(async (args) => {
         });
         logger.end();
     };
-    process.on("uncaughtException", fail);
+    process.on("uncaughtException", error => fail(error));
+    // Without these handlers SIGHUP and SIGTERM end the process at once and
+    // nothing is printed or logged. That happens to long exports started in
+    // the background when the SSH session drops (Node undoes `nohup`) or
+    // when the OS ends the login session's processes on logout. Log the
+    // signal and exit with the usual 128 + signal number code instead.
+    // SIGINT (Ctrl+C) is logged the same way, so that a canceled export does
+    // not look like it is still running, or like it succeeded (exit code 0).
+    const signalReasons = {
+        SIGINT: "the export was canceled by the user (Ctrl+C)",
+        SIGHUP: "the terminal or SSH session the client was started from was closed",
+        SIGTERM: "something asked the client to stop, e.g. kill, systemd or the OS ending the login session on logout",
+    };
+    let stopping = false;
+    for (const signal of Object.keys(signalReasons)) {
+        process.on(signal, () => {
+            const exitCode = 128 + os_1.constants.signals[signal];
+            // A second signal (e.g. pressing Ctrl+C again) exits without
+            // waiting for the log to be flushed
+            if (stopping) {
+                process.exit(exitCode);
+            }
+            stopping = true;
+            const message = `Received ${signal}: ${signalReasons[signal]}. ` + (client.statusEndpoint ?
+                `The export may still be running on the server. To resume it, ` +
+                    `run the client again with --status ${client.statusEndpoint}` :
+                `The export had not been started on the server yet.`);
+            reporter.detach();
+            client.abort();
+            if (signal === "SIGINT") {
+                console.log("\nExport canceled.".magenta.bold);
+            }
+            console.error(message);
+            // A plain message: a stack trace says nothing useful here
+            fail(message, exitCode);
+        });
+    }
     client.on("error", error => {
         console.error(error);
         fail(error);
     });
     await client.run(options.status)
-        .then(() => {
+        .then(async () => {
         if (options.reporter === "cli") {
             const answer = (0, prompt_sync_1.default)()("Do you want to signal the server that this export can be removed? [Y/n]".cyan);
             if (!answer || answer.toLowerCase() === 'y') {
-                client.cancelExport(client.statusEndpoint).then(() => console.log("\nThe server was asked to remove this export!".green.bold));
+                // The files are already downloaded, so a failure here is only
+                // worth a warning, not a failed run
+                await client.cancelExport(client.statusEndpoint).then(() => console.log("\nThe server was asked to remove this export!".green.bold), error => console.log(`\nCould not ask the server to remove this export: ${error.message}`.yellow));
             }
         }
     })
