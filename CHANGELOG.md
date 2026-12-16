@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Fixed
+- `SIGHUP` and `SIGTERM` ended the CLI silently, with nothing in the console or the log. This hit long exports started in the background (Node undoes `nohup`) when the SSH session dropped or the OS ended the login session on logout. The CLI now prints and logs a `client_error` naming the signal and the `--status` URL to resume the export with, flushes the log, and exits with code `129` (`SIGHUP`) or `143` (`SIGTERM`)
+- Canceling an export with Ctrl+C (`SIGINT`) logged nothing and exited with code `0`. It is now handled like `SIGHUP`/`SIGTERM`: a `client_error` with the `--status` URL to resume with, and exit code `130`. Pressing Ctrl+C a second time exits at once, without waiting for the log to be flushed
+
 ## [1.3.2] - 2026-10-23
 
 ### Fixed

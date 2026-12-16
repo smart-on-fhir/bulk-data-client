@@ -1,4 +1,4 @@
-import { spawn, StdioOptions }     from "child_process"
+import { spawn, StdioOptions, ChildProcess } from "child_process"
 import { join }                    from "path"
 import { BulkDataClient as types } from "../index"
 import baseSettings                from "../config/defaults.js"
@@ -51,7 +51,8 @@ export async function invoke({
     args = [],
     timeout = 30000,
     stdio = "ignore",
-    env = {}
+    env = {},
+    onSpawn
 }: {
     /**
      * Any custom options to pass
@@ -78,6 +79,11 @@ export async function invoke({
      * Set one to `undefined` to remove it.
      */
     env?: Record<string, string | undefined>
+
+    /**
+     * Called with the spawned client process, e.g. to send it signals
+     */
+    onSpawn?: (client: ChildProcess) => void
 } = {}): Promise<{
     config: types.NormalizedOptions
     log: string,
@@ -133,6 +139,8 @@ export async function invoke({
                 ...env
             }
         })
+
+        onSpawn?.(client)
 
         client.on("close", code => {
             resolve({

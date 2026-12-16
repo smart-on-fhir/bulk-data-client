@@ -1,4 +1,4 @@
-import { existsSync, rmSync }              from "fs"
+import { existsSync, readFileSync, rmSync } from "fs"
 import { expect }                          from "@hapi/code"
 import { emptyFolder, mockServer, invoke } from "./lib"
 
@@ -418,6 +418,48 @@ describe('Logging', function () {
             const { exitCode } = await invoke({ env: { SHOW_ERRORS: undefined } })
             expect(exitCode).to.equal(1)
         })
+
+        // SIGHUP and SIGTERM used to end the process silently, with nothing
+        // in the console or the log, e.g. when the SSH session of a long
+        // export started in the background dropped. SIGINT (Ctrl+C) logged
+        // nothing either and exited with code 0
+        for (const [signal, code] of [["SIGINT", 130], ["SIGHUP", 129], ["SIGTERM", 143]] as const) {
+            it (`logs client_error and exits with code ${code} on ${signal}`, async () => {
+
+                mockServer.mock("/metadata", { status: 200, body: {} });
+                mockServer.mock("/Patient/\\$export", {
+                    status: 200,
+                    headers: { "content-location": mockServer.baseUrl + "/status" },
+                    body: ""
+                });
+                mockServer.mock("/status", {
+                    status: 202,
+                    headers: { "x-progress": "Searched 10 of 100 patients", "retry-after": "1" },
+                    body: ""
+                });
+
+                const { log, exitCode } = await invoke({
+                    onSpawn: client => {
+                        // Send the signal once the export is being polled
+                        const timer = setInterval(() => {
+                            if (readFileSync(__dirname + "/tmp/log.ndjson", "utf8").includes('"kickoff"')) {
+                                clearInterval(timer)
+                                client.kill(signal)
+                            }
+                        }, 100)
+                        client.on("close", () => clearInterval(timer))
+                    }
+                })
+                const logs = log.split("\n").filter(Boolean).map(line => JSON.parse(line));
+                const entry = logs.find(l => l.eventId === "client_error")
+                expect(exitCode).to.equal(code)
+                expect(entry, "client_error log entry not found").to.exist()
+                expect(entry.eventDetail.error).to.startWith(`Received ${signal}: `)
+                expect(entry.eventDetail.error).to.not.include("\n")
+                expect(entry.eventDetail.error).to.include(`--status ${mockServer.baseUrl}/status`)
+                expect(logs[logs.length - 1].eventId).to.equal("client_error")
+            })
+        }
 
         it ("logs status_error on invalid manifest", async () => {
 
