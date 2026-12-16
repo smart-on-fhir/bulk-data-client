@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, rmSync } from "fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { expect }                          from "@hapi/code"
 import { emptyFolder, mockServer, invoke } from "./lib"
+import { findExportId }                    from "../src/loggers"
 
 
 
@@ -50,6 +51,7 @@ describe('Logging', function () {
             expect(entry, "kickoff log entry not found").to.exist()
             expect(entry.eventDetail).to.equal({
                 "exportUrl": mockServer.baseUrl + "/Patient/$export",
+                "statusEndpoint": null,
                 "errorCode": 404,
                 "errorBody": "Not Found",
                 "softwareName": "Software Name",
@@ -85,6 +87,7 @@ describe('Logging', function () {
             expect(entry, "kickoff log entry not found").to.exist()
             expect(entry.eventDetail).to.equal({
                 "exportUrl": mockServer.baseUrl + "/Patient/$export",
+                "statusEndpoint": null,
                 "errorCode": 404,
                 "errorBody": "Not Found",
                 "softwareName": "Software Name",
@@ -110,6 +113,7 @@ describe('Logging', function () {
             expect(entry, "kickoff log entry not found").to.exist()
             expect(entry.eventDetail).to.equal({
                 "exportUrl": mockServer.baseUrl + "/Patient/$export",
+                "statusEndpoint": null,
                 "errorCode": 404,
                 "errorBody": "Not Found",
                 "softwareName": null,
@@ -279,8 +283,30 @@ describe('Logging', function () {
             expect(entry).to.exist()
             expect(entry.eventDetail.code).to.equal(404)
             expect(entry.eventDetail.body).to.equal("Status endpoint not found")
+            // 404 is not retried
+            expect(entry.eventDetail).to.include({ attempt: 0, limit: 300, delay: null })
             // Check response headers of status_error events
             expect(entry.eventDetail.responseHeaders).to.include({"x-debugging-header": "someValue"})
+        })
+
+        it ("logs the retries made in the last status_error when giving up", async () => {
+
+            mockServer.mock("/metadata", { status: 200, body: {} });
+            mockServer.mock("/Patient/\\$export", {
+                status: 200,
+                headers: { "content-location": mockServer.baseUrl + "/status" },
+                body: ""
+            });
+            mockServer.mock("/status", { status: 503, body: "" })
+
+            const { log, exitCode } = await invoke({
+                options: { statusRetry: { limit: 2, maxDelay: 10 } }
+            })
+            const logs = log.split("\n").filter(Boolean).map(line => JSON.parse(line));
+            const errors = logs.filter(l => l.eventId === "status_error").map(l => l.eventDetail)
+            expect(exitCode).to.equal(1)
+            expect(errors.map(e => [e.attempt, e.limit, e.delay])).to.equal([[1, 2, 10], [2, 2, 10], [2, 2, null]])
+            expect(errors.map(e => e.code)).to.only.include(503)
         })
 
         it ("can filter responseHeaders of status_error events with client's logResponseHeaders option", async () => {
@@ -461,7 +487,7 @@ describe('Logging', function () {
             })
         }
 
-        it ("logs status_retry when a status request is retried", async () => {
+        it ("logs status_error with retry details when a status request is retried", async () => {
 
             mockServer.mock("/metadata", { status: 200, body: {} });
             mockServer.mock("/Patient/\\$export", {
@@ -484,9 +510,11 @@ describe('Logging', function () {
                 options: { statusRetry: { limit: 3, maxDelay: 10 } }
             })
             const logs = log.split("\n").filter(Boolean).map(line => JSON.parse(line));
-            const entry = logs.find(l => l.eventId === "status_retry")
+            const errors = logs.filter(l => l.eventId === "status_error")
+            const entry = errors[0]
             expect(exitCode).to.equal(0)
-            expect(entry, "status_retry log entry not found").to.exist()
+            expect(errors.length).to.equal(1)
+            expect(entry, "status_error log entry not found").to.exist()
             expect(entry.eventDetail).to.include({
                 attempt: 1,
                 limit  : 3,
@@ -496,7 +524,6 @@ describe('Logging', function () {
                 body   : { resourceType: "OperationOutcome", issue: [] }
             })
             expect(logs.map(l => l.eventId)).to.include(["status_complete", "export_complete"])
-            expect(logs.find(l => l.eventId === "status_error")).to.not.exist()
         })
 
         it ("logs status_error on invalid manifest", async () => {
@@ -1099,6 +1126,94 @@ describe('Logging', function () {
 
             expect(pdfLog, "PDF should be downloaded").to.exist()
             expect(txtLog, "PDF should NOT be downloaded").to.not.exist()
+        })
+    })
+
+    // A run resumed with --status used to log under a new exportId and
+    // without a kickoff, so log readers could not tell which export it was
+    describe('resumed exports', () => {
+
+        const logFile = __dirname + "/tmp/log.ndjson"
+
+        function mockCompleteExport() {
+            mockServer.mock("/metadata", { status: 200, body: {} });
+            mockServer.mock("/Patient/\\$export", {
+                status: 202,
+                headers: { "content-location": mockServer.baseUrl + "/status" },
+                body: ""
+            });
+            mockServer.mock("/status", { status: 200, body: {
+                transactionTime: new Date().toISOString(),
+                output: []
+            }})
+        }
+
+        const readLog = () => readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+
+        it ("logs the status endpoint in kickoff", async () => {
+            mockCompleteExport()
+            await invoke()
+            const kickoff = readLog().find(l => l.eventId === "kickoff")
+            expect(kickoff.eventDetail.statusEndpoint).to.equal(mockServer.baseUrl + "/status")
+        })
+
+        it ("logs a resumed export with the exportId of its kickoff, and no new kickoff", async () => {
+            mockCompleteExport()
+            const { exitCode } = await invoke()
+            expect(exitCode).to.equal(0)
+            const exportId = readLog()[0].exportId
+            const firstRun = readLog().length
+
+            // Another export in between must not be confused with this one
+            writeFileSync(logFile, JSON.stringify({ exportId: "other", eventId: "kickoff", eventDetail: {
+                statusEndpoint: mockServer.baseUrl + "/other-status"
+            }}) + "\n", { flag: "a" })
+
+            const resumed = await invoke({ args: ["--status", mockServer.baseUrl + "/status"] })
+            expect(resumed.exitCode).to.equal(0)
+            const secondRun = readLog().slice(firstRun + 1)
+            expect(secondRun.length).to.be.greaterThan(0)
+            expect(secondRun.map(l => l.exportId)).to.only.include(exportId)
+            expect(secondRun.map(l => l.eventId)).to.not.include("kickoff")
+            expect(secondRun.map(l => l.eventId)).to.include(["status_complete", "export_complete"])
+        })
+
+        it ("finds kickoff entries from before statusEndpoint was logged by their content-location header", async () => {
+            mockCompleteExport()
+            writeFileSync(logFile, JSON.stringify({ exportId: "old-export", eventId: "kickoff", eventDetail: {
+                responseHeaders: { "content-location": mockServer.baseUrl + "/status" }
+            }}) + "\n")
+            await invoke({ args: ["--status", mockServer.baseUrl + "/status"] })
+            expect(readLog().slice(1).map(l => l.exportId)).to.only.include("old-export")
+        })
+
+        it ("logs a resumed export under a new exportId if its kickoff is not in the log", async () => {
+            mockCompleteExport()
+            await invoke({ args: ["--status", mockServer.baseUrl + "/status"] })
+            const ids = new Set(readLog().map(l => l.exportId))
+            expect(ids.size).to.equal(1)
+            expect([...ids][0]).to.match(/^[0-9a-f]{20}$/)
+        })
+
+        it ("looks for the kickoff in rotated log files too", () => {
+            const dir = __dirname + "/tmp/rotated-logs"
+            rmSync(dir, { recursive: true, force: true })
+            mkdirSync(dir)
+            const kickoff = (exportId: string, statusEndpoint: string) => JSON.stringify({
+                exportId, eventId: "kickoff", eventDetail: { statusEndpoint }
+            }) + "\n"
+            try {
+                writeFileSync(dir + "/log.ndjson" , kickoff("newest", "https://x/status/2"))
+                writeFileSync(dir + "/log1.ndjson", kickoff("older" , "https://x/status/1"))
+                writeFileSync(dir + "/log2.ndjson", kickoff("oldest", "https://x/status/1"))
+                writeFileSync(dir + "/other.ndjson", kickoff("unrelated", "https://x/status/3"))
+                expect(findExportId(dir + "/log.ndjson", "https://x/status/2")).to.equal("newest")
+                expect(findExportId(dir + "/log.ndjson", "https://x/status/1")).to.equal("older")
+                expect(findExportId(dir + "/log.ndjson", "https://x/status/3")).to.be.null()
+                expect(findExportId(dir + "/missing/log.ndjson", "https://x/status/1")).to.be.null()
+            } finally {
+                rmSync(dir, { recursive: true, force: true })
+            }
         })
     })
 })

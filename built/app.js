@@ -90,7 +90,7 @@ APP.action(async (args) => {
     };
     const client = new BulkDataClient_1.default(options);
     const reporter = reporters[options.reporter](client);
-    const logger = options.log.enabled ? (0, loggers_1.createLogger)(options.destination, options.log) : null;
+    const logger = options.log.enabled ? (0, loggers_1.createLogger)(options.destination, options.log, options.status) : null;
     if (logger) {
         const startTime = Date.now();
         let totalOutputFileCount = 0;
@@ -103,6 +103,8 @@ APP.action(async (args) => {
                 eventId: "kickoff",
                 eventDetail: {
                     exportUrl: response.requestUrl,
+                    // Used to find this export's exportId when resuming it
+                    statusEndpoint: response.statusCode < 400 && response.headers?.["content-location"] || null,
                     errorCode: response.statusCode >= 400 ? response.statusCode : null,
                     errorBody: response.statusCode >= 400 ? response.body : null,
                     softwareName: capabilityStatement.software?.name || null,
@@ -130,11 +132,14 @@ APP.action(async (args) => {
                 }
             });
         }
-        // status_retry --------------------------------------------------------
-        client.on("exportRetry", eventDetail => {
+        // status_error (retried) ----------------------------------------------
+        // Logged as status_error (a status response other than 200 or 202, or
+        // a failed request) with extra attempt, limit and delay properties,
+        // rather than as a new event, which log readers may not understand
+        client.on("exportRetry", ({ code, message, body, responseHeaders, attempt, limit, delay }) => {
             logger.log("warn", {
-                eventId: "status_retry",
-                eventDetail
+                eventId: "status_error",
+                eventDetail: { body, code, message, responseHeaders, attempt, limit, delay }
             });
         });
         // status_error --------------------------------------------------------

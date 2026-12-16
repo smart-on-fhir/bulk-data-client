@@ -97,6 +97,14 @@ export interface BulkDataClientEvents {
         code             : number | null
         message         ?: string
         responseHeaders ?: Types.ResponseHeaders 
+        /**
+         * For errors that end status checking: how many times the request
+         * had been retried, and the `statusRetry.limit`. `delay` is null,
+         * as there is no next attempt. See the "exportRetry" event.
+         */
+        attempt         ?: number
+        limit           ?: number
+        delay           ?: null
     }) => void;
     
     /**
@@ -712,6 +720,9 @@ class BulkDataClient extends EventEmitter
                 code            : statusCode || null,
                 message         : msg,
                 responseHeaders : this.formatResponseHeaders(headers),
+                attempt         : failedAttempts,
+                limit,
+                delay           : null
             });
             const error = new Error(msg);
             (error as any).body = body as any || null

@@ -496,6 +496,9 @@ class BulkDataClient extends events_1.EventEmitter {
                 code: statusCode || null,
                 message: msg,
                 responseHeaders: this.formatResponseHeaders(headers),
+                attempt: failedAttempts,
+                limit,
+                delay: null
             });
             const error = new Error(msg);
             error.body = body || null;
