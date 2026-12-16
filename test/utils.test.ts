@@ -1,8 +1,28 @@
 import { expect }                 from "@hapi/code"
-import { filterResponseHeaders, detectTokenUrl, getCapabilityStatement, getWellKnownSmartConfig } from "../src/lib/utils"
+import { filterResponseHeaders, detectTokenUrl, getCapabilityStatement, getWellKnownSmartConfig, parseRetryAfter } from "../src/lib/utils"
 import { mockServer }             from "./lib"
 
 describe('Utils Library', function () { 
+  describe('parseRetryAfter', () => {
+    const now = Date.parse("2026-10-21T07:28:00Z")
+    it('parses seconds', () => {
+      expect(parseRetryAfter("120", now)).to.equal(120000)
+      expect(parseRetryAfter("0", now)).to.equal(0)
+    })
+    // Dates used to be read as seconds, since they contain digits, which
+    // made the client poll again after ~1ms instead of waiting
+    it('parses HTTP dates', () => {
+      expect(parseRetryAfter("Wed, 21 Oct 2026 07:28:30 GMT", now)).to.equal(30000)
+      expect(parseRetryAfter("Wed, 21 Oct 2026 07:27:50 GMT", now)).to.equal(-10000)
+    })
+    it('returns null for empty or invalid values', () => {
+      expect(parseRetryAfter("", now)).to.be.null()
+      expect(parseRetryAfter(undefined, now)).to.be.null()
+      expect(parseRetryAfter("soon", now)).to.be.null()
+      expect(parseRetryAfter("-5", now)).to.be.null()
+    })
+  })
+
   describe('filterExportHeaders', () => { 
     it ("returns undefined if headers is undefined or null", () => { 
       // @ts-ignore

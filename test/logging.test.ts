@@ -461,6 +461,44 @@ describe('Logging', function () {
             })
         }
 
+        it ("logs status_retry when a status request is retried", async () => {
+
+            mockServer.mock("/metadata", { status: 200, body: {} });
+            mockServer.mock("/Patient/\\$export", {
+                status: 200,
+                headers: { "content-location": mockServer.baseUrl + "/status" },
+                body: ""
+            });
+            let statusRequests = 0
+            mockServer.mock("/status", {
+                handler: (req, res) => {
+                    if (++statusRequests === 1) {
+                        res.status(503).json({ resourceType: "OperationOutcome", issue: [] })
+                    } else {
+                        res.json({ transactionTime: new Date().toISOString(), output: [] })
+                    }
+                }
+            });
+
+            const { log, exitCode } = await invoke({
+                options: { statusRetry: { limit: 3, maxDelay: 10 } }
+            })
+            const logs = log.split("\n").filter(Boolean).map(line => JSON.parse(line));
+            const entry = logs.find(l => l.eventId === "status_retry")
+            expect(exitCode).to.equal(0)
+            expect(entry, "status_retry log entry not found").to.exist()
+            expect(entry.eventDetail).to.include({
+                attempt: 1,
+                limit  : 3,
+                delay  : 10,
+                code   : 503,
+                message: "Unexpected status response 503 Service Unavailable",
+                body   : { resourceType: "OperationOutcome", issue: [] }
+            })
+            expect(logs.map(l => l.eventId)).to.include(["status_complete", "export_complete"])
+            expect(logs.find(l => l.eventId === "status_error")).to.not.exist()
+        })
+
         it ("logs status_error on invalid manifest", async () => {
 
             mockServer.mock("/metadata", { status: 200, body: {} });

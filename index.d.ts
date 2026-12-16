@@ -264,6 +264,22 @@ export declare namespace BulkDataClient {
             statusCodes?: number[]; // The status codes to retry on 
             maxRetryAfter?: number; // The maximum amount of time we should wait to retry
         },
+
+        /**
+         * Retries for status requests that fail in a way that may be
+         * temporary, instead of ending the export. `limit` is the number of
+         * consecutive failed attempts to retry (the count is reset after a
+         * successful status response). The client waits as long as the
+         * `Retry-After` header says, or 1s, 2s, 4s... if there is none, but
+         * never longer than `maxDelay` milliseconds. A 401 response also
+         * makes the client get a new access token before retrying. Network
+         * errors are retried too. Set `limit` to `0` to disable.
+         */
+        statusRetry?: {
+            limit?: number;         // Defaults to 300 (about a day)
+            statusCodes?: number[]; // Defaults to [401, 408, 429, 500, 502, 503, 504]
+            maxDelay?: number;      // Defaults to 300000 (5 minutes)
+        },
     }
 
     interface LoggingOptions
@@ -567,6 +583,22 @@ export declare namespace BulkDataClient {
             methods?: Method[];     // The HTTP methods on which we should retry 
             statusCodes?: number[]; // The status codes to retry on 
             maxRetryAfter?: number; // The maximum amount of time we should wait to retry
+        },
+
+        /**
+         * Retries for status requests that fail in a way that may be
+         * temporary, instead of ending the export. `limit` is the number of
+         * consecutive failed attempts to retry (the count is reset after a
+         * successful status response). The client waits as long as the
+         * `Retry-After` header says, or 1s, 2s, 4s... if there is none, but
+         * never longer than `maxDelay` milliseconds. A 401 response also
+         * makes the client get a new access token before retrying. Network
+         * errors are retried too. Set `limit` to `0` to disable.
+         */
+        statusRetry: {
+            limit?: number;         // Defaults to 300 (about a day)
+            statusCodes?: number[]; // Defaults to [401, 408, 429, 500, 502, 503, 504]
+            maxDelay?: number;      // Defaults to 300000 (5 minutes)
         },
     }
 

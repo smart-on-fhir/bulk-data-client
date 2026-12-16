@@ -46,6 +46,7 @@ const lib_storage_1 = require("@aws-sdk/lib-storage");
 const path_1 = require("path");
 const fs_1 = __importStar(require("fs"));
 const code_1 = require("@hapi/code");
+const source_1 = require("got/dist/source");
 const stream_1 = require("stream");
 const promises_1 = require("stream/promises");
 const request_1 = __importDefault(require("./request"));
@@ -321,20 +322,73 @@ class BulkDataClient extends events_1.EventEmitter {
         };
         this.emit("exportStart", status);
         const pages = new Set();
+        const { limit = 300, statusCodes = [401, 408, 429, 500, 502, 503, 504], maxDelay = 5 * 60 * 1000 } = this.options.statusRetry || {};
+        // Consecutive failed status requests. Reset after every good response.
+        let failedAttempts = 0;
+        /**
+         * Waits before retrying a failed status request. Uses the Retry-After
+         * header if there is one, and otherwise an exponential backoff (1s,
+         * 2s, 4s...), but never waits longer than `maxDelay`. Resolves with
+         * false if the retry limit was reached.
+         */
+        const waitToRetry = async (details) => {
+            if (failedAttempts >= limit) {
+                return false;
+            }
+            failedAttempts++;
+            const retryAfter = (0, utils_1.parseRetryAfter)(details.retryAfter);
+            const delay = Math.max(Math.min(retryAfter ?? 1000 * 2 ** (failedAttempts - 1), maxDelay), 0);
+            this.emit("exportRetry", {
+                attempt: failedAttempts,
+                limit,
+                delay,
+                code: details.code,
+                message: details.message,
+                body: details.body ?? null,
+                responseHeaders: details.responseHeaders
+            });
+            await (0, utils_1.wait)(delay, this.abortController.signal);
+            return true;
+        };
         // @ts-ignore
         const checkStatus = async (url) => {
-            const res = await this.request({
-                url,
-                throwHttpErrors: false,
-                responseType: "json",
-                headers: {
-                    accept: "application/json"
+            let res;
+            try {
+                res = await this.request({
+                    url,
+                    throwHttpErrors: false,
+                    // Failed status requests are retried below, as configured
+                    // by the statusRetry option. Without this, got would also
+                    // retry some of them (e.g. 503) on its own.
+                    retry: { limit: 0 },
+                    responseType: "json",
+                    headers: {
+                        accept: "application/json"
+                    }
+                }, "status request");
+            }
+            catch (ex) {
+                // Network errors, and errors from the token endpoint while
+                // getting a new access token. Not programming errors, and not
+                // requests canceled by abort().
+                const retryable = !this.abortController.signal.aborted &&
+                    ex instanceof source_1.RequestError && (!(ex instanceof source_1.HTTPError) ||
+                    statusCodes.includes(ex.response.statusCode));
+                if (retryable && await waitToRetry({
+                    code: ex instanceof source_1.HTTPError ? ex.response.statusCode : null,
+                    message: `Status request failed: ${ex.message}`
+                })) {
+                    return checkStatus(url);
                 }
-            }, "status request");
+                throw ex;
+            }
             const now = Date.now();
             const elapsedTime = now - status.startedAt;
             status.elapsedTime = elapsedTime;
             const { statusCode, statusMessage, headers, body } = res;
+            if (statusCode === 200 || statusCode === 202) {
+                failedAttempts = 0;
+            }
             const isManifest = body && typeof body === "object" && !("resourceType" in body);
             const manifest = isManifest ? body : null;
             const nextUrl = manifest && Array.isArray(manifest.link) ? manifest.link.find(l => l.relation === "next")?.url || "" : "";
@@ -390,16 +444,7 @@ class BulkDataClient extends events_1.EventEmitter {
                 const progress = String(headers["x-progress"] || "").trim();
                 const retryAfter = String(headers["retry-after"] || "").trim();
                 const progressPct = parseInt(progress, 10);
-                let retryAfterMSec = this.options.retryAfterMSec;
-                if (retryAfter) {
-                    if (retryAfter.match(/\d+/)) {
-                        retryAfterMSec = parseInt(retryAfter, 10) * 1000;
-                    }
-                    else {
-                        let d = new Date(retryAfter);
-                        retryAfterMSec = Math.ceil(d.getTime() - now);
-                    }
-                }
+                const retryAfterMSec = (0, utils_1.parseRetryAfter)(retryAfter, now) ?? this.options.retryAfterMSec;
                 const poolDelay = Math.min(Math.max(retryAfterMSec, 100), 1000 * 60);
                 Object.assign(status, {
                     percentComplete: isNaN(progressPct) ? -1 : progressPct,
@@ -419,9 +464,30 @@ class BulkDataClient extends events_1.EventEmitter {
                 return checkStatus(nextUrl || url);
             }
             // -----------------------------------------------------------------
-            // ERROR
+            // Possibly temporary error. Wait and try again.
             // -----------------------------------------------------------------
             const msg = `Unexpected status response ${statusCode} ${statusMessage}`;
+            if (statusCodes.includes(statusCode)) {
+                // The server rejected our access token, though it has not
+                // expired yet (e.g. revoked early, or clocks out of sync).
+                // Get a new one for the next attempt.
+                if (statusCode === 401) {
+                    this.accessToken = "";
+                    this.accessTokenExpiresAt = 0;
+                }
+                if (await waitToRetry({
+                    code: statusCode,
+                    message: msg,
+                    body: body,
+                    responseHeaders: this.formatResponseHeaders(headers),
+                    retryAfter: String(headers["retry-after"] || "").trim()
+                })) {
+                    return checkStatus(url);
+                }
+            }
+            // -----------------------------------------------------------------
+            // ERROR
+            // -----------------------------------------------------------------
             this.emit("exportError", {
                 body: body || null,
                 code: statusCode || null,

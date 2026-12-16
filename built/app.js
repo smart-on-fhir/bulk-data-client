@@ -130,6 +130,13 @@ APP.action(async (args) => {
                 }
             });
         }
+        // status_retry --------------------------------------------------------
+        client.on("exportRetry", eventDetail => {
+            logger.log("warn", {
+                eventId: "status_retry",
+                eventDetail
+            });
+        });
         // status_error --------------------------------------------------------
         client.on("exportError", eventDetail => {
             logger.log("error", {

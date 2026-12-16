@@ -24,6 +24,9 @@ function TextReporter(client) {
             console.log(status.message);
         }
     }
+    function onExportRetry(details) {
+        console.log(`${details.message}. Retrying in ${(0, utils_1.formatDuration)(details.delay)} (attempt ${details.attempt} of ${details.limit})`);
+    }
     function onExportPage(page, url) {
         console.log(`Received manifest page from ${url}`);
     }
@@ -72,6 +75,7 @@ function TextReporter(client) {
     client.on("kickOffEnd", onKickOffEnd);
     client.on("exportStart", onExportStart);
     client.on("exportProgress", onExportProgress);
+    client.on("exportRetry", onExportRetry);
     client.on("exportPage", onExportPage);
     // client.on("exportComplete"      , onExportComplete  )
     client.on("downloadStart", onDownloadStart);
@@ -85,6 +89,7 @@ function TextReporter(client) {
             client.off("kickOffEnd", onKickOffEnd);
             client.off("exportStart", onExportStart);
             client.off("exportProgress", onExportProgress);
+            client.off("exportRetry", onExportRetry);
             client.off("exportPage", onExportPage);
             // client.off("exportComplete"      , onExportComplete  )
             client.off("downloadStart", onDownloadStart);

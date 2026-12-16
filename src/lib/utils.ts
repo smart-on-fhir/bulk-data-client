@@ -129,6 +129,9 @@ export async function detectTokenUrl(baseUrl: string): Promise<string> {
 export function wait(ms: number, signal?: AbortSignal): Promise<void>
 {
     return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            return reject("Waiting aborted")
+        }
         const timer = setTimeout(() => {
             if (signal) {
                 signal.removeEventListener("abort", abort);
@@ -501,4 +504,22 @@ export function normalizeDestination(originalDestination: string | undefined): s
     assert(FS.statSync(path).isDirectory(), `Destination "${path}" is not a directory`)
 
     return path;
+}
+
+/**
+ * Parses a Retry-After header value (seconds, or an HTTP date) into
+ * milliseconds from `now`. Returns null if the value is empty or invalid.
+ */
+export function parseRetryAfter(value?: string, now = Date.now()): number | null
+{
+    if (!value) {
+        return null
+    }
+    if (/^\d+$/.test(value)) {
+        return parseInt(value, 10) * 1000
+    }
+    // HTTP dates (e.g. "Wed, 21 Oct 2026 07:28:00 GMT") have a day name.
+    // Without that check, Date would also accept values like "-5" (a year).
+    const time = /[a-z]/i.test(value) ? new Date(value).getTime() : NaN
+    return isNaN(time) ? null : Math.ceil(time - now)
 }

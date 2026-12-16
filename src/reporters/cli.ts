@@ -33,6 +33,10 @@ export default function CLIReporter(client: BulkDataClient)
         print(`Status endpoint: ${status.statusEndpoint}`).commit()
     }
 
+    function onExportRetry(details: { message: string, delay: number, attempt: number, limit: number }) {
+        print(`${details.message}. Retrying in ${formatDuration(details.delay)} (attempt ${details.attempt} of ${details.limit})`).commit()
+    }
+
     function onExportPage(page: Types.ExportManifest, url: string) {
         manifestPages++
     }
@@ -113,6 +117,7 @@ export default function CLIReporter(client: BulkDataClient)
     client.on("kickOffEnd"          , onKickOffEnd      )
     client.on("exportStart"         , onExportStart     )
     client.on("exportProgress"      , onExportProgress  )
+    client.on("exportRetry"         , onExportRetry     )
     client.on("exportPage"          , onExportPage      )
     // client.on("exportComplete"      , onExportComplete  )
     client.on("downloadStart"       , onDownloadStart   )
@@ -127,6 +132,7 @@ export default function CLIReporter(client: BulkDataClient)
             client.off("kickOffEnd"          , onKickOffEnd      )
             client.off("exportStart"         , onExportStart     )
             client.off("exportProgress"      , onExportProgress  )
+            client.off("exportRetry"         , onExportRetry     )
             client.off("exportPage"          , onExportPage      )
             // client.off("exportComplete"      , onExportComplete  )
             client.off("downloadStart"       , onDownloadStart   )

@@ -152,6 +152,14 @@ APP.action(async (args: BulkDataClient.CLIOptions) => {
             })
         }
 
+        // status_retry --------------------------------------------------------
+        client.on("exportRetry", eventDetail => {
+            logger.log("warn", {
+                eventId: "status_retry",
+                eventDetail
+            });
+        })
+
         // status_error --------------------------------------------------------
         client.on("exportError", eventDetail => {
             logger.log("error", {
