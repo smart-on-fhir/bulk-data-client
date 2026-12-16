@@ -280,11 +280,13 @@ APP.action(async (args) => {
         fail(error);
     });
     await client.run(options.status)
-        .then(() => {
+        .then(async () => {
         if (options.reporter === "cli") {
             const answer = (0, prompt_sync_1.default)()("Do you want to signal the server that this export can be removed? [Y/n]".cyan);
             if (!answer || answer.toLowerCase() === 'y') {
-                client.cancelExport(client.statusEndpoint).then(() => console.log("\nThe server was asked to remove this export!".green.bold));
+                // The files are already downloaded, so a failure here is only
+                // worth a warning, not a failed run
+                await client.cancelExport(client.statusEndpoint).then(() => console.log("\nThe server was asked to remove this export!".green.bold), error => console.log(`\nCould not ask the server to remove this export: ${error.message}`.yellow));
             }
         }
     })

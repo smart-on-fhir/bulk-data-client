@@ -187,4 +187,20 @@ describe("Status requests", function() {
         expect(retries.map(r => r.code)).to.equal([401])
         expect(pages.length).to.equal(1)
     })
+
+    // With --status there is no kick-off, which used to be the only place
+    // that set statusEndpoint, so cancelExport(client.statusEndpoint) failed
+    // with "Missing `url` property"
+    it ("can cancel a resumed export", async () => {
+        mockStatus([{ status: 200, body: MANIFEST }])
+        let deleted = 0
+        mockServer.mock({ method: "delete", path: "/status" }, {
+            handler: (req, res) => { deleted++; res.status(202).end() }
+        })
+        const { client } = createClient()
+        await client.run(mockServer.baseUrl + "/status")
+        expect(client.statusEndpoint).to.equal(mockServer.baseUrl + "/status")
+        await client.cancelExport(client.statusEndpoint!)
+        expect(deleted).to.equal(1)
+    })
 })

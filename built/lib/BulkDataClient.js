@@ -309,6 +309,9 @@ class BulkDataClient extends events_1.EventEmitter {
      * Otherwise, the default pooling frequency is 1 second.
      */
     async waitForExport({ statusEndpoint, onPage }) {
+        // kickOff() sets this too, but it is skipped when resuming an export
+        // (e.g. with --status), and cancelExport() needs it
+        this._statusEndpoint = statusEndpoint;
         const status = {
             startedAt: Date.now(),
             completedAt: -1,

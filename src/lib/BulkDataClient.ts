@@ -491,6 +491,10 @@ class BulkDataClient extends EventEmitter
         onPage?: (response: Response<Types.ExportManifest>) => void
     }): Promise<void>
     {
+        // kickOff() sets this too, but it is skipped when resuming an export
+        // (e.g. with --status), and cancelExport() needs it
+        this._statusEndpoint = statusEndpoint
+
         const status = {
             startedAt       : Date.now(),
             completedAt     : -1,
